@@ -100,6 +100,42 @@ button { color: inherit; }
 .stop-button { margin-top: 13px; }
 .secure-note { max-width: 340px; margin: 14px 0 0; color: #ad5140; font-size: 11px; line-height: 1.6; }
 .sender-view ~ .page-footer { display: none; }
+.desktop-mode { overflow: hidden; background: #111815; }
+.desktop-mode .topbar, .desktop-mode .connect-panel, .desktop-mode .page-footer { display: none; }
+.desktop-mode .workspace { display: block; width: 100vw; height: 100vh; min-height: 0; padding: 0; }
+.desktop-mode .screen-column { display: flex; width: 100%; height: 100%; flex-direction: column; animation: none; }
+.desktop-mode .screen-heading, .desktop-mode .screen-toolbar { display: none; }
+.desktop-mode .screen-frame { flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.desktop-mode .screen-frame video { max-width: 100%; max-height: 100%; }
+.desktop-mode .frame-caption { display: none; }
+.stream-active:not(.desktop-mode) { overflow: hidden; background: #111815; }
+.stream-active:not(.desktop-mode) .topbar,
+.stream-active:not(.desktop-mode) .connect-panel,
+.stream-active:not(.desktop-mode) .page-footer { display: none; }
+.stream-active:not(.desktop-mode) .workspace {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  padding: 0;
+}
+.stream-active:not(.desktop-mode) .screen-column {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  animation: none;
+}
+.stream-active:not(.desktop-mode) .screen-heading,
+.stream-active:not(.desktop-mode) .screen-toolbar { display: none; }
+.stream-active:not(.desktop-mode) .screen-frame {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+}
+.stream-active:not(.desktop-mode) .frame-caption { display: none; }
 @keyframes rise-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
 @media (max-width: 820px) {

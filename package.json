@@ -1,6 +1,6 @@
 {
   "name": "miro-screen-share",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Partage d’écran MIRO hors ligne et via Internet",
   "author": "MIRO",
   "private": true,
