@@ -78,6 +78,11 @@ function applyZoom(value) {
 
 function updateVideoDetails() {
   if (!ui.video.videoWidth || !ui.video.videoHeight) return;
+  if (ui.video.videoHeight > ui.video.videoWidth && ui.screenFrame.classList.contains('fit-cover')) {
+    ui.screenFrame.classList.remove('fit-cover');
+    ui.fitToggle.setAttribute('aria-pressed', 'false');
+    ui.fitToggle.textContent = 'Remplir';
+  }
   const track = ui.video.srcObject?.getVideoTracks()[0];
   const frameRate = Math.round(track?.getSettings().frameRate ?? 0);
   ui.frameResolution.textContent = `${ui.video.videoWidth} × ${ui.video.videoHeight}${frameRate ? ` · ${frameRate} FPS` : ''}`;
