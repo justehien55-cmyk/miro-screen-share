@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: miro-screen-share-hien
+    runtime: node
+    plan: free
+    repo: https://github.com/justehien55-cmyk/miro-screen-share.git
+    branch: main
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 22.22.1
+      - key: NODE_ENV
+        value: production

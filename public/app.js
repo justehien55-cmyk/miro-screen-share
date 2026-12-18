@@ -1,0 +1,377 @@
+const params = new URLSearchParams(window.location.search);
+const roomFromUrl = params.get('room');
+const roleFromUrl = params.get('role');
+const isSender = roleFromUrl === 'sender' && roomFromUrl;
+
+const receiverView = document.querySelector('#receiver-view');
+const senderView = document.querySelector('#sender-view');
+if (isSender) {
+  receiverView.classList.add('hidden');
+  senderView.classList.remove('hidden');
+  document.querySelector('.topbar-right').innerHTML = '<span class="live-dot"></span><span>SESSION TROUVÉE</span>';
+}
+
+const ui = {
+  createButton: document.querySelector('#create-session'),
+  remoteMode: document.querySelector('#remote-mode'),
+  localMode: document.querySelector('#local-mode'),
+  receiverControls: document.querySelector('#receiver-controls'),
+  sessionDetails: document.querySelector('#session-details'),
+  qrArea: document.querySelector('#qr-area'),
+  receiverNotice: document.querySelector('#receiver-notice'),
+  roomCode: document.querySelector('#room-code'),
+  roomLabel: document.querySelector('#room-label'),
+  endButton: document.querySelector('#end-session'),
+  video: document.querySelector('#shared-screen'),
+  screenColumn: document.querySelector('.screen-column'),
+  screenFrame: document.querySelector('#screen-frame'),
+  screenZoom: document.querySelector('#screen-zoom'),
+  zoomValue: document.querySelector('#zoom-value'),
+  fitToggle: document.querySelector('#fit-toggle'),
+  fullscreenButton: document.querySelector('#fullscreen-button'),
+  emptyState: document.querySelector('#empty-state'),
+  emptyTitle: document.querySelector('#empty-title'),
+  emptyCopy: document.querySelector('#empty-copy'),
+  screenTitle: document.querySelector('#screen-title'),
+  frameResolution: document.querySelector('#frame-resolution'),
+  connectionLabel: document.querySelector('#connection-label'),
+  connectionState: document.querySelector('.connection-state'),
+  headerStatus: document.querySelector('#header-status'),
+  startButton: document.querySelector('#start-sharing'),
+  stopButton: document.querySelector('#stop-sharing'),
+  senderTitle: document.querySelector('#sender-title'),
+  senderCopy: document.querySelector('#sender-copy'),
+  senderStatus: document.querySelector('#sender-status'),
+  secureNote: document.querySelector('#secure-note'),
+};
+
+let roomId = roomFromUrl;
+let role = isSender ? 'sender' : 'receiver';
+let connectionMode = params.get('mode') === 'local' ? 'local' : 'remote';
+let socket;
+let peerConnection;
+let localStream;
+let hasReceiver = false;
+let remoteDescriptionSet = false;
+const pendingCandidates = [];
+
+function setReceiverStatus(label, connected = false) {
+  ui.connectionLabel.textContent = label;
+  ui.connectionState.classList.toggle('connected', connected);
+  ui.headerStatus.textContent = connected ? 'TÉLÉPHONE CONNECTÉ' : 'PRÊT À CONNECTER';
+  document.querySelector('.topbar-right').classList.toggle('connected', connected);
+}
+
+function applyZoom(value) {
+  const zoom = Math.max(25, Math.min(300, Number(value)));
+  ui.screenZoom.value = String(zoom);
+  ui.zoomValue.value = `${zoom}%`;
+  ui.zoomValue.textContent = `${zoom}%`;
+  ui.screenFrame.style.setProperty('--video-zoom', String(zoom / 100));
+}
+
+function updateVideoDetails() {
+  if (!ui.video.videoWidth || !ui.video.videoHeight) return;
+  const track = ui.video.srcObject?.getVideoTracks()[0];
+  const frameRate = Math.round(track?.getSettings().frameRate ?? 0);
+  ui.frameResolution.textContent = `${ui.video.videoWidth} × ${ui.video.videoHeight}${frameRate ? ` · ${frameRate} FPS` : ''}`;
+}
+
+function updateFullscreenButton() {
+  const isFullscreen = document.fullscreenElement === ui.screenColumn;
+  ui.fullscreenButton.textContent = isFullscreen ? '×' : '⛶';
+  ui.fullscreenButton.title = isFullscreen ? 'Quitter le plein écran' : 'Plein écran';
+  ui.fullscreenButton.setAttribute('aria-label', ui.fullscreenButton.title);
+}
+
+ui.screenZoom.addEventListener('input', () => applyZoom(ui.screenZoom.value));
+document.querySelector('#zoom-out').addEventListener('click', () => applyZoom(Number(ui.screenZoom.value) - 10));
+document.querySelector('#zoom-in').addEventListener('click', () => applyZoom(Number(ui.screenZoom.value) + 10));
+ui.fitToggle.addEventListener('click', () => {
+  const fill = ui.screenFrame.classList.toggle('fit-cover');
+  ui.fitToggle.setAttribute('aria-pressed', String(fill));
+  ui.fitToggle.textContent = fill ? 'Recadrer' : 'Ajuster';
+});
+ui.fullscreenButton.addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await ui.screenColumn.requestFullscreen();
+  } catch {
+    ui.frameResolution.textContent = 'PLEIN ÉCRAN NON DISPONIBLE';
+  }
+});
+document.addEventListener('fullscreenchange', updateFullscreenButton);
+ui.video.addEventListener('loadedmetadata', updateVideoDetails);
+ui.video.addEventListener('resize', updateVideoDetails);
+
+function sendSignal(type, payload) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, payload }));
+}
+
+function updateSenderReady() {
+  const isAndroidChrome = /Android/i.test(navigator.userAgent) && /Chrome\//i.test(navigator.userAgent);
+  const captureIssue = !window.isSecureContext
+    ? 'Cette adresse n’est pas en HTTPS. Scanne le QR généré par la session HTTPS du PC.'
+    : !navigator.mediaDevices?.getDisplayMedia
+      ? isAndroidChrome
+        ? 'Chrome sur Android ne permet pas de partager l’écran depuis une page web. Il faut une application Android native.'
+        : 'Ce navigateur ne permet pas le partage d’écran depuis une page web.'
+      : null;
+  ui.startButton.disabled = !hasReceiver || Boolean(captureIssue);
+  ui.startButton.querySelector('span').textContent = captureIssue
+    ? 'Partage indisponible'
+    : hasReceiver ? 'Partager mon écran' : 'En attente du PC…';
+  ui.senderStatus.textContent = captureIssue ?? (hasReceiver
+    ? 'Ordinateur connecté. Vous pouvez partager.'
+    : 'Ouvre ce lien sur le téléphone après avoir créé la session sur PC.');
+  ui.secureNote.textContent = captureIssue ?? '';
+  ui.secureNote.classList.toggle('hidden', !captureIssue);
+}
+
+function connectToRoom(id, participantRole) {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  socket = new WebSocket(`${protocol}//${window.location.host}`);
+  socket.addEventListener('open', () => socket.send(JSON.stringify({ type: 'join', room: id, role: participantRole })));
+  socket.addEventListener('message', ({ data }) => handleSignal(JSON.parse(data)));
+  socket.addEventListener('close', () => {
+    if (participantRole === 'sender' && !localStream) ui.senderStatus.textContent = 'Connexion interrompue. Rechargez cette page pour réessayer.';
+    if (participantRole === 'receiver' && roomId) setReceiverStatus('DÉCONNECTÉ');
+  });
+  socket.addEventListener('error', () => {
+    if (participantRole === 'sender') ui.senderStatus.textContent = 'Impossible de joindre le PC. Vérifiez le réseau local.';
+    else ui.receiverNotice.textContent = 'Connexion impossible. Vérifiez que le serveur est démarré.';
+  });
+}
+
+function createPeerConnection() {
+  if (peerConnection) return peerConnection;
+  peerConnection = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  });
+  peerConnection.addEventListener('icecandidate', ({ candidate }) => {
+    if (candidate) sendSignal('candidate', candidate);
+  });
+  peerConnection.addEventListener('connectionstatechange', () => {
+    if (peerConnection.connectionState === 'connected') {
+      setReceiverStatus('CONNECTÉ', true);
+      ui.screenTitle.textContent = 'Votre téléphone, en direct.';
+    } else if (role === 'receiver' && peerConnection.connectionState === 'disconnected') {
+      setReceiverStatus('RECONNEXION…');
+    } else if (role === 'receiver' && ['failed', 'closed'].includes(peerConnection.connectionState)) {
+      setReceiverStatus('FLUX INTERROMPU');
+      ui.frameResolution.textContent = 'VÉRIFIER LE RÉSEAU';
+    }
+  });
+  peerConnection.addEventListener('track', ({ streams }) => {
+    ui.video.srcObject = streams[0];
+    ui.screenZoom.value = '100';
+    applyZoom(100);
+    ui.emptyState.classList.add('hidden');
+    ui.video.play().catch(() => {});
+  });
+  return peerConnection;
+}
+
+async function flushCandidates() {
+  while (pendingCandidates.length && remoteDescriptionSet) {
+    const candidate = pendingCandidates.shift();
+    await peerConnection.addIceCandidate(candidate).catch(() => {});
+  }
+}
+
+async function handleSignal(message) {
+  if (message.type === 'joined') {
+    if (role === 'sender') {
+      hasReceiver = message.peers.includes('receiver');
+      updateSenderReady();
+    }
+    return;
+  }
+
+  if (message.type === 'peer-joined') {
+    if (role === 'sender' && message.role === 'receiver') {
+      hasReceiver = true;
+      updateSenderReady();
+    } else if (role === 'receiver' && message.role === 'sender') {
+      setReceiverStatus('TÉLÉPHONE CONNECTÉ', true);
+    }
+    return;
+  }
+
+  if (message.type === 'offer' && role === 'receiver') {
+    const connection = createPeerConnection();
+    await connection.setRemoteDescription(message.payload);
+    remoteDescriptionSet = true;
+    await flushCandidates();
+    await connection.setLocalDescription(await connection.createAnswer());
+    sendSignal('answer', connection.localDescription);
+    return;
+  }
+
+  if (message.type === 'answer' && role === 'sender' && peerConnection) {
+    await peerConnection.setRemoteDescription(message.payload);
+    remoteDescriptionSet = true;
+    await flushCandidates();
+    ui.senderTitle.textContent = 'Vous êtes en direct.';
+    ui.senderStatus.textContent = 'L’écran est visible sur votre ordinateur.';
+    return;
+  }
+
+  if (message.type === 'candidate' && peerConnection) {
+    if (!remoteDescriptionSet) pendingCandidates.push(message.payload);
+    else await peerConnection.addIceCandidate(message.payload).catch(() => {});
+    return;
+  }
+
+  if (message.type === 'stop' || message.type === 'peer-left') {
+    if (role === 'receiver') {
+      ui.video.srcObject = null;
+      ui.emptyState.classList.remove('hidden');
+      ui.emptyTitle.textContent = 'Partage terminé';
+      ui.emptyCopy.textContent = 'Vous pouvez relancer le partage depuis le téléphone.';
+      ui.frameResolution.textContent = 'AUCUN SIGNAL';
+      setReceiverStatus('EN ATTENTE');
+      peerConnection?.close();
+      peerConnection = null;
+      remoteDescriptionSet = false;
+    } else {
+      hasReceiver = false;
+      ui.senderTitle.textContent = 'Partage arrêté';
+      stopLocalStream(false);
+      updateSenderReady();
+    }
+  }
+}
+
+async function createOffer() {
+  if (!peerConnection || !hasReceiver) return;
+  await peerConnection.setLocalDescription(await peerConnection.createOffer());
+  sendSignal('offer', peerConnection.localDescription);
+}
+
+function stopLocalStream(notify = true) {
+  if (notify) sendSignal('stop');
+  localStream?.getTracks().forEach((track) => track.stop());
+  localStream = null;
+  peerConnection?.close();
+  peerConnection = null;
+  remoteDescriptionSet = false;
+  ui.startButton.classList.remove('hidden');
+  ui.stopButton.classList.add('hidden');
+}
+
+async function makeRoom() {
+  const bytes = crypto.getRandomValues(new Uint8Array(7));
+  roomId = Array.from(bytes, (byte) => (byte % 36).toString(36)).join('').toUpperCase();
+  await renderQr(roomId, connectionMode);
+  ui.roomCode.textContent = roomId;
+  ui.roomLabel.textContent = `#${roomId}`;
+  ui.receiverControls.classList.add('hidden');
+  ui.createButton.classList.add('hidden');
+  ui.receiverNotice.classList.add('hidden');
+  ui.sessionDetails.classList.remove('hidden');
+  ui.emptyCopy.textContent = 'Scannez le QR code affiché à droite avec votre téléphone.';
+  history.replaceState(null, '', `/?room=${roomId}&role=receiver&mode=${connectionMode}`);
+  connectToRoom(roomId, 'receiver');
+}
+
+async function renderQr(id, mode = connectionMode) {
+  const phoneOrigin = await fetch(`/api/connection-info?mode=${mode}`).then((response) => response.json());
+  const phoneUrl = new URL('/', phoneOrigin.phoneOrigin);
+  phoneUrl.searchParams.set('room', id);
+  phoneUrl.searchParams.set('role', 'sender');
+  const qrResponse = await fetch(`/api/qr?text=${encodeURIComponent(phoneUrl.href)}`).then((response) => response.json());
+  let image = ui.qrArea.querySelector('img');
+  if (!image) {
+    image = document.createElement('img');
+    image.alt = 'QR code pour connecter le téléphone';
+    ui.qrArea.prepend(image);
+  }
+  image.src = qrResponse.dataUrl;
+  ui.qrArea.classList.add('qr-ready');
+}
+
+ui.createButton?.addEventListener('click', async () => {
+  ui.createButton.disabled = true;
+  ui.createButton.querySelector('span').textContent = 'Création…';
+  try {
+    await makeRoom();
+  } catch {
+    ui.createButton.disabled = false;
+    ui.createButton.querySelector('span').textContent = 'Créer une session';
+    ui.receiverNotice.textContent = 'Impossible de créer le QR code. Rechargez la page et réessayez.';
+  }
+});
+
+function setConnectionMode(mode) {
+  connectionMode = mode;
+  ui.remoteMode.setAttribute('aria-pressed', String(mode === 'remote'));
+  ui.localMode.setAttribute('aria-pressed', String(mode === 'local'));
+  ui.receiverNotice.textContent = mode === 'local'
+    ? 'Point d’accès local : relie le PC et le téléphone au même hotspot. Internet inutile.'
+    : 'Internet/4G : le tunnel HTTPS doit rester actif.';
+}
+
+ui.remoteMode?.addEventListener('click', () => setConnectionMode('remote'));
+ui.localMode?.addEventListener('click', () => setConnectionMode('local'));
+setConnectionMode(connectionMode);
+
+ui.endButton?.addEventListener('click', () => {
+  socket?.close();
+  peerConnection?.close();
+  history.replaceState(null, '', '/');
+  window.location.reload();
+});
+
+ui.startButton?.addEventListener('click', async () => {
+  if (!window.isSecureContext) {
+    ui.secureNote.textContent = 'Cette adresse n’est pas en HTTPS. Scanne le QR généré par la session HTTPS du PC.';
+    ui.secureNote.classList.remove('hidden');
+    ui.senderStatus.textContent = 'Le partage nécessite une page HTTPS.';
+    return;
+  }
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    const isAndroidChrome = /Android/i.test(navigator.userAgent) && /Chrome\//i.test(navigator.userAgent);
+    ui.secureNote.textContent = isAndroidChrome
+      ? 'Chrome sur Android ne permet pas de partager l’écran depuis une page web. Il faut une application Android native.'
+      : 'Ce navigateur ne permet pas de partager l’écran depuis une page web.';
+    ui.secureNote.classList.remove('hidden');
+    ui.senderStatus.textContent = 'Capture d’écran indisponible dans ce navigateur.';
+    return;
+  }
+
+  ui.startButton.disabled = true;
+  try {
+    localStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+    ui.startButton.classList.add('hidden');
+    ui.stopButton.classList.remove('hidden');
+    ui.senderStatus.textContent = hasReceiver ? 'Connexion du flux…' : 'Écran capturé. Connexion à l’ordinateur…';
+    localStream.getVideoTracks()[0].addEventListener('ended', () => stopLocalStream());
+    const connection = createPeerConnection();
+    localStream.getTracks().forEach((track) => connection.addTrack(track, localStream));
+    await createOffer();
+  } catch (error) {
+    ui.senderStatus.textContent = error.name === 'NotAllowedError' ? 'Partage annulé.' : 'Impossible de démarrer le partage.';
+    ui.startButton.disabled = false;
+  }
+});
+
+ui.stopButton?.addEventListener('click', () => stopLocalStream());
+
+if (isSender) {
+  updateSenderReady();
+  connectToRoom(roomId, 'sender');
+} else if (roomFromUrl && roleFromUrl === 'receiver') {
+  roomId = roomFromUrl;
+  ui.roomLabel.textContent = `#${roomId}`;
+  ui.receiverControls.classList.add('hidden');
+  ui.createButton.classList.add('hidden');
+  ui.receiverNotice.classList.add('hidden');
+  ui.sessionDetails.classList.remove('hidden');
+  ui.roomCode.textContent = roomId;
+  renderQr(roomId, connectionMode).catch(() => {
+    ui.receiverNotice.classList.remove('hidden');
+    ui.receiverNotice.textContent = 'Impossible de restaurer le QR code. Rechargez la page pour réessayer.';
+  });
+  connectToRoom(roomId, 'receiver');
+}

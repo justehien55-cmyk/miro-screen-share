@@ -1,0 +1,6 @@
+node_modules/
+.gradle/
+**/.kotlin/
+local.properties
+build/
+android/app/build/
