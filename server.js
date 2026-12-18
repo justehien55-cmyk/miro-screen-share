@@ -52,6 +52,11 @@ app.get('/api/connection-info', (request, response) => {
     const forwardedHost = request.get('host') ?? request.hostname;
     const hostname = forwardedHost.split(':')[0];
     const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1';
+    const isPrivateIpv4 = /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/.test(hostname);
+    if (!isLocalhost && !isPrivateIpv4) {
+      response.status(409).json({ error: 'Pour le mode hors-ligne, lancez MIRO sur le PC connecté au même point d’accès que le téléphone.' });
+      return;
+    }
     const host = isLocalhost ? `${getLanAddress()}:${port}` : forwardedHost;
     const protocol = isLocalhost ? 'http' : request.protocol;
     response.json({ phoneOrigin: `${protocol}://${host}` });

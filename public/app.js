@@ -90,7 +90,7 @@ document.querySelector('#zoom-in').addEventListener('click', () => applyZoom(Num
 ui.fitToggle.addEventListener('click', () => {
   const fill = ui.screenFrame.classList.toggle('fit-cover');
   ui.fitToggle.setAttribute('aria-pressed', String(fill));
-  ui.fitToggle.textContent = fill ? 'Recadrer' : 'Ajuster';
+  ui.fitToggle.textContent = fill ? 'Ajuster' : 'Remplir';
 });
 ui.fullscreenButton.addEventListener('click', async () => {
   try {
@@ -276,11 +276,15 @@ async function makeRoom() {
 }
 
 async function renderQr(id, mode = connectionMode) {
-  const phoneOrigin = await fetch(`/api/connection-info?mode=${mode}`).then((response) => response.json());
+  const connectionResponse = await fetch(`/api/connection-info?mode=${mode}`);
+  const phoneOrigin = await connectionResponse.json();
+  if (!connectionResponse.ok) throw new Error(phoneOrigin.error ?? 'Adresse de connexion indisponible.');
   const phoneUrl = new URL('/', phoneOrigin.phoneOrigin);
   phoneUrl.searchParams.set('room', id);
   phoneUrl.searchParams.set('role', 'sender');
-  const qrResponse = await fetch(`/api/qr?text=${encodeURIComponent(phoneUrl.href)}`).then((response) => response.json());
+  const qrResponseResult = await fetch(`/api/qr?text=${encodeURIComponent(phoneUrl.href)}`);
+  const qrResponse = await qrResponseResult.json();
+  if (!qrResponseResult.ok) throw new Error(qrResponse.error ?? 'Impossible de générer le QR code.');
   let image = ui.qrArea.querySelector('img');
   if (!image) {
     image = document.createElement('img');
@@ -296,10 +300,11 @@ ui.createButton?.addEventListener('click', async () => {
   ui.createButton.querySelector('span').textContent = 'Création…';
   try {
     await makeRoom();
-  } catch {
+  } catch (error) {
     ui.createButton.disabled = false;
     ui.createButton.querySelector('span').textContent = 'Créer une session';
-    ui.receiverNotice.textContent = 'Impossible de créer le QR code. Rechargez la page et réessayez.';
+    ui.receiverNotice.textContent = error.message || 'Impossible de créer le QR code. Rechargez la page et réessayez.';
+    ui.receiverNotice.classList.remove('hidden');
   }
 });
 
@@ -313,7 +318,17 @@ function setConnectionMode(mode) {
 }
 
 ui.remoteMode?.addEventListener('click', () => setConnectionMode('remote'));
-ui.localMode?.addEventListener('click', () => setConnectionMode('local'));
+ui.localMode?.addEventListener('click', () => {
+  setConnectionMode('local');
+  if (roomId) {
+    renderQr(roomId, 'local').catch((error) => {
+      ui.qrArea.querySelector('img')?.remove();
+      ui.qrArea.classList.remove('qr-ready');
+      ui.receiverNotice.textContent = error.message;
+      ui.receiverNotice.classList.remove('hidden');
+    });
+  }
+});
 setConnectionMode(connectionMode);
 
 ui.endButton?.addEventListener('click', () => {
