@@ -52,6 +52,14 @@ export async function startMiroServer({ port = Number(process.env.PORT) || 3000,
     });
   });
 
+  app.get('/download/linux', (request, response) => {
+    response.redirect(302, 'https://github.com/justehien55-cmyk/miro-screen-share/releases/latest/download/MIRO-1.2.0.AppImage');
+  });
+
+  app.get('/download/windows', (request, response) => {
+    response.redirect(302, 'https://github.com/justehien55-cmyk/miro-screen-share/releases/latest/download/MIRO%20Setup%201.2.0.exe');
+  });
+
   app.get('/api/connection-info', (request, response) => {
     if (request.query.mode === 'local') {
       const forwardedHost = request.get('host') ?? request.hostname;

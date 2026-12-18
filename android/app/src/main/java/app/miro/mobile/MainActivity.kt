@@ -20,6 +20,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,6 +60,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scanButton: Button
     private lateinit var shareButton: Button
     private lateinit var localShareButton: Button
+    private lateinit var roomCodeInput: EditText
+    private lateinit var joinCodeButton: Button
     private lateinit var stopButton: Button
     private lateinit var okHttpClient: OkHttpClient
     private var socket: WebSocket? = null
@@ -164,6 +167,22 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(scanButton, buttonLayout())
 
+        roomCodeInput = EditText(this).apply {
+            hint = "Code de session"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
+            setSingleLine(true)
+        }
+        root.addView(roomCodeInput, matchWrap())
+
+        joinCodeButton = Button(this).apply {
+            text = "Rejoindre avec le code"
+            isAllCaps = false
+            setOnClickListener { connectToRoomCode(roomCodeInput.text.toString()) }
+        }
+        root.addView(joinCodeButton, buttonLayout())
+
         localShareButton = Button(this).apply {
             text = "Partager via le point d’accès"
             isAllCaps = false
@@ -191,7 +210,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(0xFF727A70.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(18), 0, 0)
-            text = "Scanne le QR code affiché sur le PC."
+            text = "Recherche d’un PC MIRO sur le Wi-Fi ou le point d’accès…"
         }
         root.addView(statusLabel, matchWrap())
         setContentView(root)
@@ -217,6 +236,23 @@ class MainActivity : AppCompatActivity() {
             .setOrientationLocked(true)
             .setCaptureActivity(CaptureActivity::class.java)
         qrLauncher.launch(options)
+    }
+
+    private fun connectToRoomCode(input: String) {
+        val code = input.trim().uppercase()
+        if (!code.matches(Regex("^[A-Z0-9_-]{6,32}$"))) {
+            setStatus("Entre un code de session valide (6 à 32 lettres ou chiffres).")
+            return
+        }
+
+        val localUrl = discoveredLocalSession?.let { Uri.parse(it) }
+        if (localUrl?.getQueryParameter("room")?.equals(code, ignoreCase = true) == true) {
+            connectToDiscoveredReceiver()
+            return
+        }
+
+        localSharePending = false
+        connectToSession("https://miro-screen-share-hien.onrender.com/?room=$code&role=sender")
     }
 
     private fun connectToSession(contents: String) {
@@ -522,6 +558,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateControls() {
         scanButton.isEnabled = !shareRequested
+        roomCodeInput.isEnabled = !shareRequested && !localSharePending
+        joinCodeButton.isEnabled = !shareRequested && !localSharePending
         shareButton.isEnabled = hasReceiver && !shareRequested
         localShareButton.isEnabled = !shareRequested && !localSharePending && discoveredLocalSession != null
         shareButton.visibility = if (shareRequested) View.GONE else View.VISIBLE

@@ -9,7 +9,7 @@ npm install
 npm start
 ```
 
-Ouvrir `http://localhost:3000` sur l'ordinateur, créer une session et scanner le QR code avec le téléphone.
+Ouvrir `http://localhost:3000` sur l'ordinateur et créer une session. Dans MIRO Android, scanner le QR code ou saisir le code de session affiché sur le PC.
 
 ## Hébergement public
 
@@ -18,6 +18,8 @@ Le fichier `render.yaml` configure un Web Service Render avec HTTPS, WebSockets 
 ## Prérequis mobile
 
 Chrome sur Android ne prend pas en charge la capture d'écran depuis une page web. MIRO fournit donc un compagnon Android natif.
+
+Les téléchargements Android, Linux et Windows sont proposés depuis le site MIRO. Les versions Linux et Windows sont distribuées comme actifs d’une GitHub Release; leur lien sur le site ouvre le téléchargement de la dernière version.
 
 ## Partage hors ligne par point d'accès
 
@@ -48,6 +50,6 @@ Télécharger l'APK via HTTPS ou depuis `http://<IP-DU-PC>:3000/download/android
 - **Internet / 4G** : le QR utilise le tunnel HTTPS public, qui doit rester actif. Le flux vidéo direct peut encore exiger un serveur TURN selon l'opérateur mobile.
 - **Point d'accès local dans le navigateur** : activer un hotspot, connecter les deux appareils à ce même hotspot, puis lancer MIRO avec `npm start` sur le PC et ouvrir `http://localhost:3000` sur celui-ci. Internet n'est pas nécessaire; le téléphone rejoint le serveur local du PC via son IP locale. Pour le parcours hors ligne sans navigateur, utiliser MIRO PC ci-dessus.
 
-Le navigateur reçoit le flux vidéo sur le PC. Sur Android, utiliser l’application MIRO et sélectionner **Partager tout l’écran** dans la fenêtre système de capture (pas une application ou fenêtre seule). Le mode navigateur seul ne permet pas la capture d’écran sur Chrome Android.
+Le navigateur reçoit le flux vidéo sur le PC. MIRO Android recherche automatiquement les récepteurs sur le Wi-Fi et le point d'accès; on peut aussi scanner le QR code ou saisir le code de session. Sur Android, sélectionner **Partager tout l’écran** dans la fenêtre système de capture (pas une application ou fenêtre seule). Le mode navigateur seul ne permet pas la capture d’écran sur Chrome Android.
 
 Dans l'app Android, appuyer sur « Démarrer le partage » puis confirmer la fenêtre système de capture d'écran.
