@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
@@ -37,6 +38,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.DataChannel
 import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
@@ -62,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var localShareButton: Button
     private lateinit var roomCodeInput: EditText
     private lateinit var joinCodeButton: Button
+    private lateinit var accessibilityButton: Button
     private lateinit var stopButton: Button
     private lateinit var okHttpClient: OkHttpClient
     private var socket: WebSocket? = null
@@ -74,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private var eglBase: EglBase? = null
     private var peerFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
+    private var controlChannel: DataChannel? = null
     private var screenCapturer: VideoCapturer? = null
     private var textureHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
@@ -191,6 +195,23 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(localShareButton, buttonLayout())
 
+        accessibilityButton = Button(this).apply {
+            text = "Activer le contrôle depuis le PC"
+            isAllCaps = false
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        root.addView(accessibilityButton, buttonLayout())
+
+        val accessibilityNote = TextView(this).apply {
+            text = "Cette autorisation Android permet les toucher, défilements et saisies depuis le PC pendant une session MIRO."
+            setTextColor(0xFF727A70.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, 0, 0, dp(12))
+        }
+        root.addView(accessibilityNote, matchWrap())
+
         shareButton = Button(this).apply {
             text = "Démarrer le partage"
             isAllCaps = false
@@ -214,6 +235,26 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(statusLabel, matchWrap())
         setContentView(root)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::accessibilityButton.isInitialized) {
+            accessibilityButton.text = if (isRemoteControlEnabled()) {
+                "Contrôle depuis le PC activé"
+            } else {
+                "Activer le contrôle depuis le PC"
+            }
+        }
+    }
+
+    private fun isRemoteControlEnabled(): Boolean {
+        val enabledServices = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        val serviceComponent = ComponentName(this, RemoteControlService::class.java)
+        return enabledServices.split(':').any { ComponentName.unflattenFromString(it) == serviceComponent }
     }
 
     private fun initializeWebRtc() {
@@ -395,6 +436,7 @@ class MainActivity : AppCompatActivity() {
                 encoding.maxFramerate = 30
             }
             sender.setParameters(encodingParameters)
+            if (isRemoteControlEnabled()) createControlChannel(peer)
 
             val (captureWidth, captureHeight) = captureDimensions()
             capturer.startCapture(captureWidth, captureHeight, 30)
@@ -461,6 +503,22 @@ class MainActivity : AppCompatActivity() {
         })
         peerConnection = connection
         return connection
+    }
+
+    private fun createControlChannel(peer: PeerConnection) {
+        controlChannel = peer.createDataChannel("miro-control", DataChannel.Init())?.apply {
+            registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) = Unit
+                override fun onStateChange() = Unit
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    if (buffer.binary) return
+                    val bytes = ByteArray(buffer.data.remaining())
+                    buffer.data.get(bytes)
+                    runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }
+                        .onSuccess(RemoteControlService::dispatch)
+                }
+            })
+        }
     }
 
     private fun createOffer(peer: PeerConnection, iceRestart: Boolean = false) {
@@ -546,6 +604,7 @@ class MainActivity : AppCompatActivity() {
         peerConnection?.close()
         peerConnection?.dispose()
         peerConnection = null
+        controlChannel = null
         remoteDescriptionSet = false
         pendingCandidates.clear()
         if (serviceBound) {

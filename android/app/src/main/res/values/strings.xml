@@ -1,0 +1,4 @@
+<resources>
+    <string name="remote_control_service_label">MIRO — contrôle depuis le PC</string>
+    <string name="remote_control_service_description">Permet au PC connecté de simuler des touchers, défilements et saisies pendant le partage MIRO. Activez ce service seulement si vous souhaitez utiliser le contrôle à distance.</string>
+</resources>

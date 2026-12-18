@@ -53,3 +53,13 @@ Télécharger l'APK via HTTPS ou depuis `http://<IP-DU-PC>:3000/download/android
 Le navigateur reçoit le flux vidéo sur le PC. MIRO Android recherche automatiquement les récepteurs sur le Wi-Fi et le point d'accès; on peut aussi scanner le QR code ou saisir le code de session. Sur Android, sélectionner **Partager tout l’écran** dans la fenêtre système de capture (pas une application ou fenêtre seule). Le mode navigateur seul ne permet pas la capture d’écran sur Chrome Android.
 
 Dans l'app Android, appuyer sur « Démarrer le partage » puis confirmer la fenêtre système de capture d'écran.
+
+## Contrôle Android depuis le PC
+
+Le contrôle à distance est facultatif. Sur Android, ouvrir MIRO, choisir **Activer le contrôle depuis le PC**, puis activer MIRO dans les paramètres d’accessibilité Android. Pendant le partage, le PC doit ensuite activer le bouton de contrôle affiché au-dessus de l’écran. L’autorisation ne s’active jamais automatiquement; Android peut empêcher certaines actions dans des écrans sécurisés ou certaines applications.
+
+## Limites actuelles
+
+- L’audio de lecture du téléphone n’est pas encore transmis au PC.
+- Le partage d’écran PC vers téléphone n’est pas encore disponible.
+- Bluetooth n’est pas un transport vidéo MIRO : la vidéo exige un réseau IP. Pour le hors-ligne, utiliser le Wi-Fi ou un point d’accès; le partage de connexion Bluetooth dépend de la prise en charge réseau de l’appareil.

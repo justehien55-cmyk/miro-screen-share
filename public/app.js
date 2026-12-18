@@ -25,6 +25,7 @@ const ui = {
   roomLabel: document.querySelector('#room-label'),
   endButton: document.querySelector('#end-session'),
   video: document.querySelector('#shared-screen'),
+  remoteControlToggle: document.querySelector('#remote-control-toggle'),
   screenColumn: document.querySelector('.screen-column'),
   screenFrame: document.querySelector('#screen-frame'),
   screenZoom: document.querySelector('#screen-zoom'),
@@ -55,6 +56,9 @@ let peerConnection;
 let localStream;
 let hasReceiver = false;
 let remoteDescriptionSet = false;
+let remoteControlChannel;
+let remoteControlEnabled = false;
+let activePointer;
 const pendingCandidates = [];
 
 function setReceiverStatus(label, connected = false) {
@@ -154,7 +158,7 @@ function createPeerConnection() {
     if (candidate) sendSignal('candidate', candidate);
   });
   peerConnection.addEventListener('connectionstatechange', () => {
-    if (peerConnection.connectionState === 'connected') {
+    if (role === 'receiver' && peerConnection.connectionState === 'connected') {
       setReceiverStatus('CONNECTÉ', true);
       ui.screenTitle.textContent = 'Votre téléphone, en direct.';
     } else if (role === 'receiver' && peerConnection.connectionState === 'disconnected') {
@@ -162,6 +166,8 @@ function createPeerConnection() {
     } else if (role === 'receiver' && ['failed', 'closed'].includes(peerConnection.connectionState)) {
       setReceiverStatus('FLUX INTERROMPU');
       ui.frameResolution.textContent = 'VÉRIFIER LE RÉSEAU';
+    } else if (role === 'sender' && peerConnection.connectionState === 'failed') {
+      ui.senderStatus.textContent = 'Connexion interrompue. Vérifiez le réseau local.';
     }
   });
   peerConnection.addEventListener('track', ({ streams }) => {
@@ -173,8 +179,122 @@ function createPeerConnection() {
     ui.video.play().catch(() => {});
     window.miroDesktop?.setFullscreen(true);
   });
+  peerConnection.addEventListener('datachannel', ({ channel }) => {
+    if (channel.label !== 'miro-control') return;
+    remoteControlChannel = channel;
+    const showControl = () => ui.remoteControlToggle.classList.remove('hidden');
+    const hideControl = () => {
+      remoteControlEnabled = false;
+      ui.remoteControlToggle.classList.add('hidden');
+      ui.remoteControlToggle.setAttribute('aria-pressed', 'false');
+      ui.remoteControlToggle.textContent = 'Activer le contrôle';
+    };
+    channel.addEventListener('open', showControl);
+    channel.addEventListener('close', hideControl);
+    channel.addEventListener('error', hideControl);
+    if (channel.readyState === 'open') showControl();
+  });
   return peerConnection;
 }
+
+function sendRemoteControl(message) {
+  if (!remoteControlEnabled || remoteControlChannel?.readyState !== 'open') return;
+  remoteControlChannel.send(JSON.stringify(message));
+}
+
+function closeRemoteControl() {
+  remoteControlChannel?.close();
+  remoteControlChannel = null;
+  remoteControlEnabled = false;
+  ui.remoteControlToggle.classList.add('hidden');
+  ui.remoteControlToggle.setAttribute('aria-pressed', 'false');
+  ui.remoteControlToggle.textContent = 'Activer le contrôle';
+}
+
+function screenPoint(event) {
+  const bounds = ui.video.getBoundingClientRect();
+  if (!ui.video.videoWidth || !ui.video.videoHeight || !bounds.width || !bounds.height) return null;
+  const style = getComputedStyle(ui.video);
+  const fitScale = style.objectFit === 'cover'
+    ? Math.max(bounds.width / ui.video.videoWidth, bounds.height / ui.video.videoHeight)
+    : Math.min(bounds.width / ui.video.videoWidth, bounds.height / ui.video.videoHeight);
+  const contentWidth = ui.video.videoWidth * fitScale;
+  const contentHeight = ui.video.videoHeight * fitScale;
+  const left = bounds.left + (bounds.width - contentWidth) / 2;
+  const top = bounds.top + (bounds.height - contentHeight) / 2;
+  return {
+    x: Math.max(0, Math.min(1, (event.clientX - left) / contentWidth)),
+    y: Math.max(0, Math.min(1, (event.clientY - top) / contentHeight)),
+  };
+}
+
+ui.remoteControlToggle.addEventListener('click', () => {
+  remoteControlEnabled = !remoteControlEnabled;
+  ui.remoteControlToggle.setAttribute('aria-pressed', String(remoteControlEnabled));
+  ui.remoteControlToggle.textContent = remoteControlEnabled ? 'Contrôle activé' : 'Activer le contrôle';
+  ui.video.style.touchAction = remoteControlEnabled ? 'none' : '';
+  if (remoteControlEnabled) ui.video.focus();
+});
+
+ui.video.tabIndex = 0;
+ui.video.addEventListener('pointerdown', (event) => {
+  if (!remoteControlEnabled || ![0, 2].includes(event.button)) return;
+  const point = screenPoint(event);
+  if (!point) return;
+  activePointer = { x: point.x, y: point.y, pointerId: event.pointerId, button: event.button };
+  ui.video.setPointerCapture(event.pointerId);
+  event.preventDefault();
+});
+
+ui.video.addEventListener('pointerup', (event) => {
+  if (!remoteControlEnabled || !activePointer || activePointer.pointerId !== event.pointerId) return;
+  const point = screenPoint(event);
+  if (!point) return;
+  const distance = Math.hypot(point.x - activePointer.x, point.y - activePointer.y);
+  if (activePointer.button === 2) sendRemoteControl({ type: 'longPress', x: activePointer.x, y: activePointer.y });
+  else if (distance < 0.025) sendRemoteControl({ type: 'tap', x: point.x, y: point.y });
+  else sendRemoteControl({ type: 'swipe', x1: activePointer.x, y1: activePointer.y, x2: point.x, y2: point.y });
+  activePointer = null;
+  event.preventDefault();
+});
+
+ui.video.addEventListener('pointercancel', () => { activePointer = null; });
+ui.video.addEventListener('contextmenu', (event) => {
+  if (remoteControlEnabled) event.preventDefault();
+});
+ui.video.addEventListener('wheel', (event) => {
+  if (!remoteControlEnabled) return;
+  const point = screenPoint(event);
+  if (!point) return;
+  event.preventDefault();
+  sendRemoteControl({ type: 'scroll', x: point.x, y: point.y, deltaY: event.deltaY });
+}, { passive: false });
+
+document.addEventListener('keydown', (event) => {
+  if (!remoteControlEnabled || event.target === ui.remoteControlToggle || event.key === 'Escape') return;
+  const directions = {
+    ArrowDown: [0.5, 0.35, 0.5, 0.65],
+    ArrowLeft: [0.65, 0.5, 0.35, 0.5],
+    ArrowRight: [0.35, 0.5, 0.65, 0.5],
+    ArrowUp: [0.5, 0.65, 0.5, 0.35],
+  };
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+    sendRemoteControl({ type: 'key', key: 'SelectAll' });
+    event.preventDefault();
+  } else if (directions[event.key]) {
+    sendRemoteControl({ type: 'swipe', x1: directions[event.key][0], y1: directions[event.key][1], x2: directions[event.key][2], y2: directions[event.key][3] });
+    event.preventDefault();
+  } else if (['PageDown', 'PageUp'].includes(event.key)) {
+    sendRemoteControl({ type: 'scroll', x: 0.5, y: 0.5, deltaY: event.key === 'PageDown' ? 600 : -600 });
+    event.preventDefault();
+  } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    sendRemoteControl({ type: 'text', text: event.key });
+    event.preventDefault();
+  } else if (['Backspace', 'Enter', 'Back', 'Home'].includes(event.key)) {
+    sendRemoteControl({ type: 'key', key: event.key === 'Escape' ? 'Back' : event.key });
+    event.preventDefault();
+  }
+});
 
 async function flushCandidates() {
   while (pendingCandidates.length && remoteDescriptionSet) {
@@ -237,6 +357,7 @@ async function handleSignal(message) {
       setReceiverStatus('EN ATTENTE');
       document.body.classList.remove('stream-active');
       window.miroDesktop?.setFullscreen(false);
+      closeRemoteControl();
       peerConnection?.close();
       peerConnection = null;
       remoteDescriptionSet = false;
@@ -264,6 +385,7 @@ function stopLocalStream(notify = true) {
   remoteDescriptionSet = false;
   ui.startButton.classList.remove('hidden');
   ui.stopButton.classList.add('hidden');
+  updateSenderReady();
 }
 
 async function makeRoom() {
