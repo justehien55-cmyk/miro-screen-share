@@ -1,6 +1,8 @@
 {
   "name": "miro-screen-share",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "description": "Partage d’écran MIRO hors ligne et via Internet",
+  "author": "MIRO",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,11 +11,36 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "check": "node --check server.js && node --check public/app.js"
+    "desktop": "electron .",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:windows": "electron-builder --win nsis",
+    "check": "node --check server.js && node --check public/app.js && node --check desktop/main.cjs && node --check desktop/preload.cjs"
+  },
+  "main": "desktop/main.cjs",
+  "build": {
+    "appId": "app.miro.desktop",
+    "productName": "MIRO",
+    "files": [
+      "server.js",
+      "public/**/*",
+      "desktop/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "target": "AppImage",
+      "category": "Utility"
+    },
+    "win": {
+      "target": "nsis"
+    }
   },
   "dependencies": {
     "express": "^5.1.0",
     "qrcode": "^1.5.4",
     "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12"
   }
 }

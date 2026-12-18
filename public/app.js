@@ -2,6 +2,8 @@ const params = new URLSearchParams(window.location.search);
 const roomFromUrl = params.get('room');
 const roleFromUrl = params.get('role');
 const isSender = roleFromUrl === 'sender' && roomFromUrl;
+const desktopMode = params.get('desktop') === '1';
+if (desktopMode) document.body.classList.add('desktop-mode');
 
 const receiverView = document.querySelector('#receiver-view');
 const senderView = document.querySelector('#sender-view');
@@ -47,7 +49,7 @@ const ui = {
 
 let roomId = roomFromUrl;
 let role = isSender ? 'sender' : 'receiver';
-let connectionMode = params.get('mode') === 'local' ? 'local' : 'remote';
+let connectionMode = desktopMode || params.get('mode') === 'local' ? 'local' : 'remote';
 let socket;
 let peerConnection;
 let localStream;
@@ -146,7 +148,7 @@ function connectToRoom(id, participantRole) {
 function createPeerConnection() {
   if (peerConnection) return peerConnection;
   peerConnection = new RTCPeerConnection({
-    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    iceServers: connectionMode === 'local' ? [] : [{ urls: 'stun:stun.l.google.com:19302' }],
   });
   peerConnection.addEventListener('icecandidate', ({ candidate }) => {
     if (candidate) sendSignal('candidate', candidate);
@@ -168,6 +170,7 @@ function createPeerConnection() {
     applyZoom(100);
     ui.emptyState.classList.add('hidden');
     ui.video.play().catch(() => {});
+    window.miroDesktop?.setFullscreen(true);
   });
   return peerConnection;
 }
@@ -231,6 +234,7 @@ async function handleSignal(message) {
       ui.emptyCopy.textContent = 'Vous pouvez relancer le partage depuis le téléphone.';
       ui.frameResolution.textContent = 'AUCUN SIGNAL';
       setReceiverStatus('EN ATTENTE');
+      window.miroDesktop?.setFullscreen(false);
       peerConnection?.close();
       peerConnection = null;
       remoteDescriptionSet = false;
@@ -263,15 +267,17 @@ function stopLocalStream(notify = true) {
 async function makeRoom() {
   const bytes = crypto.getRandomValues(new Uint8Array(7));
   roomId = Array.from(bytes, (byte) => (byte % 36).toString(36)).join('').toUpperCase();
-  await renderQr(roomId, connectionMode);
+  if (!desktopMode) await renderQr(roomId, connectionMode);
   ui.roomCode.textContent = roomId;
   ui.roomLabel.textContent = `#${roomId}`;
   ui.receiverControls.classList.add('hidden');
   ui.createButton.classList.add('hidden');
   ui.receiverNotice.classList.add('hidden');
   ui.sessionDetails.classList.remove('hidden');
-  ui.emptyCopy.textContent = 'Scannez le QR code affiché à droite avec votre téléphone.';
-  history.replaceState(null, '', `/?room=${roomId}&role=receiver&mode=${connectionMode}`);
+  ui.emptyCopy.textContent = desktopMode
+    ? 'MIRO détecte les téléphones connectés au même point d’accès.'
+    : 'Scannez le QR code affiché à droite avec votre téléphone.';
+  history.replaceState(null, '', `/?room=${roomId}&role=receiver&mode=${connectionMode}${desktopMode ? '&desktop=1' : ''}`);
   connectToRoom(roomId, 'receiver');
 }
 
@@ -331,6 +337,13 @@ ui.localMode?.addEventListener('click', () => {
 });
 setConnectionMode(connectionMode);
 
+if (desktopMode) {
+  ui.receiverControls.classList.add('hidden');
+  ui.qrArea.classList.add('hidden');
+  ui.receiverNotice.textContent = 'En attente du téléphone sur le même réseau Wi-Fi ou point d’accès.';
+  ui.receiverNotice.classList.remove('hidden');
+}
+
 ui.endButton?.addEventListener('click', () => {
   socket?.close();
   peerConnection?.close();
@@ -384,9 +397,14 @@ if (isSender) {
   ui.receiverNotice.classList.add('hidden');
   ui.sessionDetails.classList.remove('hidden');
   ui.roomCode.textContent = roomId;
+  ui.emptyCopy.textContent = desktopMode
+    ? 'MIRO détecte les téléphones connectés au même point d’accès.'
+    : 'Scannez le QR code affiché à droite avec votre téléphone.';
   renderQr(roomId, connectionMode).catch(() => {
     ui.receiverNotice.classList.remove('hidden');
     ui.receiverNotice.textContent = 'Impossible de restaurer le QR code. Rechargez la page pour réessayer.';
   });
   connectToRoom(roomId, 'receiver');
+} else if (desktopMode) {
+  ui.createButton?.click();
 }

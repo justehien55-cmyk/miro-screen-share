@@ -5,8 +5,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Configuration
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -47,13 +49,16 @@ import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoCapturer
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
-import java.net.URI
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
 
 class MainActivity : AppCompatActivity() {
     private lateinit var statusLabel: TextView
     private lateinit var roomLabel: TextView
     private lateinit var scanButton: Button
     private lateinit var shareButton: Button
+    private lateinit var localShareButton: Button
     private lateinit var stopButton: Button
     private lateinit var okHttpClient: OkHttpClient
     private var socket: WebSocket? = null
@@ -74,6 +79,12 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var iceRestartAttempted = false
     private val pendingCandidates = mutableListOf<IceCandidate>()
+    private var localSharePending = false
+    private var isLocalSession = false
+    @Volatile private var discoverySocket: DatagramSocket? = null
+    @Volatile private var discoveredLocalSession: String? = null
+    @Volatile private var lastLocalDiscoveryAt = 0L
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val content = result.contents ?: return@registerForActivityResult
@@ -112,6 +123,7 @@ class MainActivity : AppCompatActivity() {
         okHttpClient = OkHttpClient.Builder().build()
         buildInterface()
         initializeWebRtc()
+        startLocalDiscovery()
         updateControls()
     }
 
@@ -151,6 +163,14 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { scanQr() }
         }
         root.addView(scanButton, buttonLayout())
+
+        localShareButton = Button(this).apply {
+            text = "Partager via le point d’accès"
+            isAllCaps = false
+            visibility = View.GONE
+            setOnClickListener { connectToDiscoveredReceiver() }
+        }
+        root.addView(localShareButton, buttonLayout())
 
         shareButton = Button(this).apply {
             text = "Démarrer le partage"
@@ -215,6 +235,7 @@ class MainActivity : AppCompatActivity() {
         roomId = scannedRoom
         hasReceiver = false
         shareRequested = false
+        isLocalSession = uri.getQueryParameter("mode") == "local"
         remoteDescriptionSet = false
         pendingCandidates.clear()
         roomLabel.text = "SESSION ${scannedRoom.uppercase()}"
@@ -246,10 +267,17 @@ class MainActivity : AppCompatActivity() {
             override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) {
                 runOnUiThread {
                     hasReceiver = false
+                    localSharePending = false
                     updateControls()
                     val reason = response?.let { "HTTP ${it.code}" }
                         ?: "${error.javaClass.simpleName}: ${error.localizedMessage ?: "erreur inconnue"}"
-                    setStatus("Échec vers $socketUrl ($reason). Vérifie le Wi-Fi et le port 3000 du PC.")
+                    setStatus(
+                        if (isLocalSession) {
+                            "Échec vers MIRO PC ($reason). Vérifie le même point d’accès et l’autorisation du pare-feu."
+                        } else {
+                            "Échec vers $socketUrl ($reason). Vérifie le Wi-Fi et le port 3000 du PC."
+                        }
+                    )
                 }
             }
 
@@ -270,12 +298,14 @@ class MainActivity : AppCompatActivity() {
                 } ?: false
                 updateControls()
                 setStatus(if (hasReceiver) "PC connecté. Prêt à partager." else "En attente du PC…")
+                if (hasReceiver && localSharePending) requestScreenCapture()
             }
 
             "peer-joined" -> if (message.optString("role") == "receiver") runOnUiThread {
                 hasReceiver = true
                 updateControls()
                 setStatus("PC connecté. Prêt à partager.")
+                if (localSharePending) requestScreenCapture()
             }
 
             "answer" -> handleAnswer(message.optJSONObject("payload"))
@@ -284,13 +314,18 @@ class MainActivity : AppCompatActivity() {
                 hasReceiver = false
                 if (shareRequested) stopSharing()
                 updateControls()
-                setStatus("PC déconnecté. Scanne à nouveau le QR pour reprendre.")
+                setStatus(if (isLocalSession) {
+                    "PC déconnecté. Appuie à nouveau sur le partage hotspot."
+                } else {
+                    "PC déconnecté. Scanne à nouveau le QR pour reprendre."
+                })
             }
         }
     }
 
     private fun requestScreenCapture() {
         if (!hasReceiver) return
+        localSharePending = false
         shareRequested = true
         updateControls()
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -338,7 +373,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun createPeerConnection(): PeerConnection? {
-        val iceServers = listOf(
+        val iceServers = if (isLocalSession) emptyList() else listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
         )
         val configuration = PeerConnection.RTCConfiguration(iceServers).apply {
@@ -488,6 +523,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateControls() {
         scanButton.isEnabled = !shareRequested
         shareButton.isEnabled = hasReceiver && !shareRequested
+        localShareButton.isEnabled = !shareRequested && !localSharePending && discoveredLocalSession != null
         shareButton.visibility = if (shareRequested) View.GONE else View.VISIBLE
         stopButton.visibility = if (shareRequested) View.VISIBLE else View.GONE
     }
@@ -502,6 +538,78 @@ class MainActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(metrics)
         return metrics.widthPixels to metrics.heightPixels
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!shareRequested) return
+        val (width, height) = captureDimensions()
+        screenCapturer?.changeCaptureFormat(width, height, 30)
+        setStatus("Écran complet ${width}×${height}. Partage en direct…")
+    }
+
+    private fun startLocalDiscovery() {
+        multicastLock = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+            .createMulticastLock("miro-local-discovery").apply { setReferenceCounted(false); acquire() }
+        Thread({
+            try {
+                val socket = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    soTimeout = 2_000
+                    bind(InetSocketAddress(37_021))
+                }
+                discoverySocket = socket
+                val data = ByteArray(2_048)
+                while (!socket.isClosed) {
+                    val packet = DatagramPacket(data, data.size)
+                    try {
+                        socket.receive(packet)
+                        val announcement = JSONObject(String(packet.data, packet.offset, packet.length, Charsets.UTF_8))
+                        if (announcement.optString("type") != "miro-discovery") continue
+                        val room = announcement.optString("room")
+                        if (room.isBlank() || room == "null") continue
+                        val host = announcement.optString("host", packet.address.hostAddress)
+                        val port = announcement.optInt("port", 0)
+                        if (port !in 1..65_535 || host.isBlank()) continue
+                        discoveredLocalSession = "http://$host:$port/?room=$room&role=sender&mode=local"
+                        lastLocalDiscoveryAt = System.currentTimeMillis()
+                        runOnUiThread {
+                            localShareButton.visibility = View.VISIBLE
+                            localShareButton.isEnabled = !shareRequested
+                            setStatus("MIRO PC détecté sur le point d’accès.")
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        if (discoveredLocalSession != null &&
+                            System.currentTimeMillis() - lastLocalDiscoveryAt > 7_000
+                        ) {
+                            discoveredLocalSession = null
+                            runOnUiThread {
+                                localShareButton.visibility = View.GONE
+                                if (!shareRequested) setStatus("MIRO recherche un PC sur le point d’accès…")
+                            }
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                if (!isFinishing && !isDestroyed) {
+                    setStatus("Détection du PC indisponible : ${error.localizedMessage ?: "erreur réseau"}")
+                }
+            }
+        }, "MiroLocalDiscovery").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun connectToDiscoveredReceiver() {
+        val sessionUrl = discoveredLocalSession ?: run {
+            setStatus("Aucun PC MIRO détecté. Vérifie le même point d’accès.")
+            return
+        }
+        localSharePending = true
+        updateControls()
+        connectToSession(sessionUrl)
     }
 
     private fun setStatus(message: String) {
@@ -521,6 +629,9 @@ class MainActivity : AppCompatActivity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        discoverySocket?.close()
+        multicastLock?.let { if (it.isHeld) it.release() }
+        multicastLock = null
         stopCaptureResources()
         socket?.close(1000, "App closed")
         peerFactory?.dispose()
